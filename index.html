@@ -63,7 +63,11 @@
   .field small{color:var(--muted);display:block;margin-top:4px;}
   input,select,textarea{width:100%;padding:9px 10px;border:1px solid var(--border);border-radius:6px;font-size:14px;font-family:inherit;}
   input:focus,select:focus,textarea:focus{outline:2px solid var(--primary);outline-offset:0;border-color:var(--primary);}
-  .modal-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:18px;}
+  .modal-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:18px;flex-wrap:wrap;}
+  .filters{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;}
+  .filters select,.filters input{flex:1 1 200px;width:auto;}
+  .btn-group{display:flex;gap:6px;flex-wrap:wrap;}
+  .card .sub{font-size:12px;color:var(--muted);margin-top:4px;}
   .grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px;}
   .empty{text-align:center;color:var(--muted);padding:30px 0;font-size:14px;}
   .link{color:var(--primary);cursor:pointer;text-decoration:underline;}
@@ -87,7 +91,9 @@
     header{padding-left:14px;padding-right:14px;}
     header h1{font-size:17px;}
     #storageBar{padding-left:14px;padding-right:14px;font-size:12px;}
-    .cards{grid-template-columns:1fr 1fr;}
+    .cards{grid-template-columns:1fr 1fr;gap:10px;}
+    .card{padding:12px 12px;}
+    .card .value{font-size:17px;}
   }
 </style>
 </head>
@@ -133,9 +139,12 @@
       <h2 style="margin:0;">Danh sách người vay</h2>
       <button class="btn" onclick="openBorrowerModal()">+ Thêm người vay</button>
     </div>
+    <div class="filters">
+      <input id="borrowerSearch" type="search" placeholder="🔍 Tìm theo tên hoặc số điện thoại" oninput="renderBorrowers()">
+    </div>
     <div class="panel">
       <div class="table-wrap"><table>
-        <thead><tr><th>Họ tên</th><th>Điện thoại</th><th>Số khoản vay</th><th>Tổng dư nợ</th><th></th></tr></thead>
+        <thead><tr><th>Họ tên</th><th>Điện thoại</th><th>Đang vay / Tổng</th><th>Còn phải thu</th><th></th></tr></thead>
         <tbody id="borrowerTableBody"></tbody>
       </table></div>
       <div class="empty" id="borrowerEmpty" style="display:none;">Chưa có người vay nào. Bấm "+ Thêm người vay" để bắt đầu.</div>
@@ -148,9 +157,18 @@
       <h2 style="margin:0;">Danh sách khoản vay</h2>
       <button class="btn" onclick="openLoanModal()">+ Tạo khoản vay</button>
     </div>
+    <div class="filters">
+      <select id="loanFilterBorrower" onchange="setLoanFilterBorrower(this.value)"></select>
+      <select id="loanFilterStatus" onchange="renderLoans()">
+        <option value="all">Tất cả trạng thái</option>
+        <option value="active">Đang hoạt động</option>
+        <option value="closed">Đã thanh lý / đã trả hết</option>
+      </select>
+    </div>
+    <div id="borrowerOverview"></div>
     <div class="panel">
       <div class="table-wrap"><table>
-        <thead><tr><th>Người vay</th><th>Gốc</th><th>Loại lãi</th><th>Ngày vay</th><th>Trạng thái</th><th></th></tr></thead>
+        <thead><tr><th>Người vay</th><th>Gốc</th><th>Loại lãi</th><th>Ngày vay</th><th>Gốc còn lại</th><th>Lãi chưa trả</th><th>Trạng thái</th><th></th></tr></thead>
         <tbody id="loanTableBody"></tbody>
       </table></div>
       <div class="empty" id="loanEmpty" style="display:none;">Chưa có khoản vay nào.</div>
@@ -235,10 +253,11 @@
   <div class="modal">
     <h3>Ghi nhận thanh toán</h3>
     <input type="hidden" id="paymentLoanId">
+    <div class="helptext" id="paymentHint"></div>
     <div class="field"><label>Ngày thanh toán *</label><input type="date" id="paymentDate"></div>
     <div class="grid2">
-      <div class="field"><label>Tiền lãi trả (VNĐ)</label><input type="number" id="paymentInterest" value="0"></div>
-      <div class="field"><label>Tiền gốc trả (VNĐ)</label><input type="number" id="paymentPrincipal" value="0"></div>
+      <div class="field"><label>Tiền lãi trả (VNĐ)</label><input type="text" inputmode="numeric" id="paymentInterest" placeholder="0" oninput="formatThousandsInput(this)"></div>
+      <div class="field"><label>Tiền gốc trả (VNĐ)</label><input type="text" inputmode="numeric" id="paymentPrincipal" placeholder="0" oninput="formatThousandsInput(this)"></div>
     </div>
     <div class="field"><label>Ghi chú</label><input id="paymentNote" placeholder="VD: Trả lãi tháng 6"></div>
     <div class="modal-actions">
@@ -255,6 +274,7 @@
     <p id="confirmText"></p>
     <div class="modal-actions">
       <button class="btn secondary" onclick="closeModal('confirmModal')">Hủy</button>
+      <button class="btn secondary" id="confirmAltBtn" style="display:none"></button>
       <button class="btn danger" id="confirmBtn">Xóa</button>
     </div>
   </div>
@@ -265,23 +285,53 @@
 const STORAGE_KEY = 'lending_app_data_v1';
 let DB = loadDB();
 
+function isValidData(o){
+  return !!o && Array.isArray(o.borrowers) && Array.isArray(o.loans) && Array.isArray(o.payments);
+}
 function loadDB(){
   try{
     const raw = localStorage.getItem(STORAGE_KEY);
-    if(raw) return JSON.parse(raw);
+    if(raw){
+      const parsed = JSON.parse(raw);
+      parsed.borrowers = parsed.borrowers || [];
+      parsed.loans = parsed.loans || [];
+      parsed.payments = parsed.payments || [];
+      return parsed;
+    }
   }catch(e){ console.error('Load error', e); }
   return { borrowers: [], loans: [], payments: [] };
 }
+
+let localSaveWarned = false;
+function persistLocal(){
+  try{
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(DB));
+    localSaveWarned = false;
+  }catch(e){
+    console.error('Không ghi được vào bộ nhớ trình duyệt', e);
+    if(!localSaveWarned){
+      localSaveWarned = true;
+      alert('Không lưu được dữ liệu vào bộ nhớ của app (có thể bộ nhớ đầy hoặc đang ở chế độ duyệt ẩn danh). Hãy bấm "Xuất dữ liệu" để backup ngay.');
+    }
+  }
+}
+
+// Ghi file liên kết theo hàng đợi để các lần lưu liên tiếp không ghi chồng lên nhau.
+let fileWriteChain = Promise.resolve();
 function saveDB(){
+  DB.updatedAt = new Date().toISOString();
   // localStorage luôn được ghi như một lớp an toàn dự phòng, dù đã liên kết file riêng hay chưa.
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(DB));
+  persistLocal();
   if(linkedFileHandle){
-    writeLinkedFile().catch(err=>{
-      console.error('Không ghi được vào file đã liên kết', err);
-      setStorageBar('mode-needsperm', '⚠️ Không ghi được vào file đã liên kết (file có thể đã bị xóa/di chuyển). Dữ liệu vẫn được lưu tạm trong trình duyệt.', [
-        {label:'Liên kết lại file khác', fn:'pickNewDataFile'}
-      ]);
-    });
+    const handle = linkedFileHandle;
+    fileWriteChain = fileWriteChain
+      .then(()=> writeLinkedFile(handle))
+      .catch(err=>{
+        console.error('Không ghi được vào file đã liên kết', err);
+        setStorageBar('mode-needsperm', '⚠️ Không ghi được vào file đã liên kết (file có thể đã bị xóa/di chuyển). Dữ liệu vẫn được lưu trong bộ nhớ của app.', [
+          {label:'Liên kết lại file khác', fn:'pickNewDataFile'}
+        ]);
+      });
   }
 }
 function uid(){ return Date.now().toString(36) + Math.random().toString(36).slice(2,8); }
@@ -344,26 +394,84 @@ function setStorageBar(modeClass, text, actions){
   });
 }
 
-async function writeLinkedFile(){
-  const writable = await linkedFileHandle.createWritable();
+async function writeLinkedFile(handle){
+  const writable = await (handle || linkedFileHandle).createWritable();
   await writable.write(JSON.stringify(DB, null, 2));
   await writable.close();
 }
-async function loadFromLinkedFile(){
-  const file = await linkedFileHandle.getFile();
-  const text = await file.text();
-  if(text.trim()){
-    const parsed = JSON.parse(text);
-    if(parsed && parsed.borrowers && parsed.loans && parsed.payments){
-      DB = parsed;
-    }
-  } else {
-    // File rỗng (mới tạo) -> ghi dữ liệu hiện có vào đó để khởi tạo
-    await writeLinkedFile();
-  }
+async function readHandleData(handle){
+  const text = await (await handle.getFile()).text();
+  if(!text.trim()) return null;
+  const parsed = JSON.parse(text);
+  if(!isValidData(parsed)) throw new Error('file không đúng định dạng dữ liệu của app này');
+  return parsed;
 }
 function describeHandle(handle){
   return handle && handle.name ? handle.name : 'file dữ liệu';
+}
+function dataSignature(o){ return JSON.stringify({borrowers:o.borrowers, loans:o.loans, payments:o.payments}); }
+function isEmptyData(o){ return !o.borrowers.length && !o.loans.length && !o.payments.length; }
+function fmtStamp(iso){
+  if(!iso) return 'không rõ';
+  const d = new Date(iso);
+  return isNaN(d) ? 'không rõ' : d.toLocaleString('vi-VN');
+}
+
+async function activateLinkedFile(handle){
+  linkedFileHandle = handle;
+  await idbSet('fileHandle', handle);
+  updateStorageStatusUI();
+}
+function showPendingLinkBar(handle){
+  setStorageBar('mode-needsperm', `⚠️ Chưa đồng bộ với file "${describeHandle(handle)}" — app đang lưu trong bộ nhớ riêng của app.`, [
+    {label:'Đồng bộ với file', fn:'reconnectFile'},
+    {label:'Liên kết file khác', fn:'pickNewDataFile'}
+  ]);
+}
+
+// Liên kết một file và đồng bộ dữ liệu. Nếu dữ liệu trong file khác dữ liệu đang có trong app,
+// hỏi người dùng muốn giữ bên nào — không bao giờ tự ghi đè bên nào.
+async function linkAndSync(handle){
+  const fileData = await readHandleData(handle);
+  if(!fileData || isEmptyData(fileData)){
+    await activateLinkedFile(handle);
+    await writeLinkedFile(handle);
+    return;
+  }
+  if(dataSignature(fileData) === dataSignature(DB)){
+    await activateLinkedFile(handle);
+    return;
+  }
+  if(isEmptyData(DB)){
+    DB = fileData;
+    persistLocal();
+    await activateLinkedFile(handle);
+    showTab('dashboard');
+    return;
+  }
+  let hint = '';
+  if(fileData.updatedAt && DB.updatedAt){
+    hint = fileData.updatedAt > DB.updatedAt ? ' Dữ liệu trong file có vẻ mới hơn.' : ' Dữ liệu trong app có vẻ mới hơn.';
+  }
+  showConfirm('Dữ liệu khác nhau',
+    `File "${describeHandle(handle)}" (sửa lần cuối: ${fmtStamp(fileData.updatedAt)}) và dữ liệu đang có trong app (sửa lần cuối: ${fmtStamp(DB.updatedAt)}) không giống nhau.${hint} Bạn muốn giữ bên nào? Bên còn lại sẽ bị thay thế. Nếu chưa chắc, bấm Hủy rồi "Xuất dữ liệu" để backup trước.`,
+    async ()=>{
+      DB = fileData;
+      persistLocal();
+      await activateLinkedFile(handle);
+      closeModal('confirmModal');
+      showTab('dashboard');
+    },
+    {
+      okLabel: 'Dùng dữ liệu trong file', danger: false,
+      altLabel: 'Giữ dữ liệu trong app',
+      onAlt: async ()=>{
+        await activateLinkedFile(handle);
+        saveDB();
+        closeModal('confirmModal');
+      }
+    }
+  );
 }
 
 async function pickNewDataFile(){
@@ -373,23 +481,7 @@ async function pickNewDataFile(){
       suggestedName: 'du-lieu-cho-vay.json',
       types: [{ description: 'JSON', accept: {'application/json': ['.json']} }]
     });
-    const file = await handle.getFile();
-    const text = await file.text();
-    if(text.trim()){
-      showConfirm('Liên kết file dữ liệu', `File "${describeHandle(handle)}" đã có dữ liệu sẵn. Bạn muốn dùng dữ liệu trong file này (thay thế dữ liệu hiện tại trên màn hình), hay ghi đè bằng dữ liệu hiện tại đang xem?`, async ()=>{
-        linkedFileHandle = handle;
-        await idbSet('fileHandle', handle);
-        await loadFromLinkedFile();
-        closeModal('confirmModal');
-        updateStorageStatusUI();
-        showTab('dashboard');
-      });
-    } else {
-      linkedFileHandle = handle;
-      await idbSet('fileHandle', handle);
-      await writeLinkedFile();
-      updateStorageStatusUI();
-    }
+    await linkAndSync(handle);
   }catch(err){
     if(err.name !== 'AbortError') alert('Không thể liên kết file: ' + err.message);
   }
@@ -402,28 +494,19 @@ async function pickExistingDataFile(){
     });
     const perm = await handle.requestPermission({mode:'readwrite'});
     if(perm !== 'granted'){ alert('Cần cấp quyền đọc/ghi cho file này để liên kết.'); return; }
-    showConfirm('Liên kết file dữ liệu', `Dữ liệu hiện tại trên màn hình sẽ được thay bằng dữ liệu trong file "${describeHandle(handle)}". Tiếp tục?`, async ()=>{
-      linkedFileHandle = handle;
-      await idbSet('fileHandle', handle);
-      await loadFromLinkedFile();
-      closeModal('confirmModal');
-      updateStorageStatusUI();
-      showTab('dashboard');
-    });
+    await linkAndSync(handle);
   }catch(err){
     if(err.name !== 'AbortError') alert('Không thể mở file: ' + err.message);
   }
 }
 async function reconnectFile(){
-  const handle = await idbGet('fileHandle');
-  if(!handle) return;
   try{
+    const handle = await idbGet('fileHandle');
+    if(!handle){ updateStorageStatusUI(); return; }
     const perm = await handle.requestPermission({mode:'readwrite'});
     if(perm === 'granted'){
-      linkedFileHandle = handle;
-      await loadFromLinkedFile();
-      updateStorageStatusUI();
-      showTab('dashboard');
+      showPendingLinkBar(handle);
+      await linkAndSync(handle);
     } else {
       setStorageBar('mode-needsperm', '⚠️ Trình duyệt chưa được cấp quyền truy cập file đã liên kết.', [
         {label:'Cấp lại quyền', fn:'reconnectFile'},
@@ -431,17 +514,17 @@ async function reconnectFile(){
       ]);
     }
   }catch(err){
-    alert('Không thể cấp lại quyền: ' + err.message);
+    alert('Không thể kết nối lại file: ' + err.message);
   }
 }
-async function disconnectFile(){
+function disconnectFile(){
   showConfirm('Bỏ liên kết file', 'App sẽ ngừng lưu vào file đã liên kết và chuyển về lưu trong bộ nhớ riêng của app. Dữ liệu hiện tại vẫn được giữ. Tiếp tục?', async ()=>{
     linkedFileHandle = null;
     await idbDelete('fileHandle');
-    saveDB();
+    persistLocal();
     closeModal('confirmModal');
     updateStorageStatusUI();
-  });
+  }, { okLabel: 'Bỏ liên kết', danger: false });
 }
 
 function updateStorageStatusUI(){
@@ -467,10 +550,8 @@ async function initStorage(){
     if(!handle){ updateStorageStatusUI(); return; }
     const perm = await handle.queryPermission({mode:'readwrite'});
     if(perm === 'granted'){
-      linkedFileHandle = handle;
-      await loadFromLinkedFile();
-      updateStorageStatusUI();
-      renderDashboard();
+      showPendingLinkBar(handle);
+      await linkAndSync(handle);
     } else {
       setStorageBar('mode-needsperm', `⚠️ Đã liên kết file "${describeHandle(handle)}" trước đây, nhưng cần cấp lại quyền truy cập.`, [
         {label:'Cấp lại quyền', fn:'reconnectFile'},
@@ -495,9 +576,6 @@ function todayStr(){
 function daysBetween(d1, d2){ // d1,d2 = date strings, returns d2-d1 in days
   return Math.round((parseDate(d2) - parseDate(d1)) / 86400000);
 }
-function monthsBetween(d1, d2){ // fractional months using 30-day convention (common in VN lending)
-  return daysBetween(d1, d2) / 30;
-}
 function addMonths(dateStr, n){
   // Adds n calendar months, clamping to the last valid day of the target month
   // (e.g. 31/1 + 1 tháng -> 28 hoặc 29/2, không bị trôi sang tháng 3).
@@ -507,11 +585,11 @@ function addMonths(dateStr, n){
   target.setUTCDate(Math.min(d, lastDay));
   return target.toISOString().slice(0,10);
 }
+// Số kỳ tháng đã bắt đầu tính đến asOf (kỳ 1 bắt đầu ngay ngày vay). 0 nếu chưa tới ngày vay.
 function periodsElapsed(startDate, asOf){
   let k = 0;
-  let safety = 0;
-  while(addMonths(startDate, k) <= asOf && safety < 1200){ k++; safety++; }
-  return Math.max(1, k);
+  while(k < 1200 && addMonths(startDate, k) <= asOf) k++;
+  return k;
 }
 function addDays(dateStr, n){
   const d = parseDate(dateStr);
@@ -562,119 +640,209 @@ function parseFormattedNumber(str){
 }
 
 /* ===================== INTEREST ENGINE ===================== */
+function byDate(a,b){ return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; }
 function getLoanPayments(loanId){
-  return DB.payments.filter(p => p.loanId === loanId).sort((a,b)=> a.date < b.date ? -1 : 1);
+  return DB.payments.filter(p => p.loanId === loanId).sort(byDate);
+}
+// Các thanh toán có hiệu lực đến ngày asOf. Thanh toán ghi trước ngày vay (dữ liệu cũ) được coi như trả vào ngày vay.
+function loanEvents(loan, asOf, extraPayments){
+  return getLoanPayments(loan.id).concat(extraPayments || [])
+    .filter(p => p.date <= asOf)
+    .map(p => ({
+      date: p.date < loan.startDate ? loan.startDate : p.date,
+      principal: Number(p.principalPaid) || 0,
+      interest: Number(p.interestPaid) || 0
+    }))
+    .sort(byDate);
+}
+function sumPrincipalUntil(events, date){ // tổng gốc đã trả tính đến hết ngày `date`
+  let s = 0;
+  for(const e of events){ if(e.date <= date) s += e.principal; }
+  return s;
+}
+function sumInterestUntil(events, date){
+  let s = 0;
+  for(const e of events){ if(e.date <= date) s += e.interest; }
+  return s;
+}
+// Ngày trả hết gốc nếu rơi vào giữa kỳ (from, to) — để chỉ tính lãi kỳ đó đến ngày trả.
+function payoffDateWithin(events, principal, from, to){
+  let paid = sumPrincipalUntil(events, from);
+  for(const e of events){
+    if(e.date > from && e.date < to){
+      paid += e.principal;
+      if(principal - paid < 1) return e.date;
+    }
+  }
+  return null;
 }
 
-function computeLoanState(loan, asOf){
+function computeLoanState(loan, asOf, extraPayments){
   asOf = asOf || todayStr();
-  const payments = getLoanPayments(loan.id);
-  const totalPrincipalPaid = payments.reduce((s,p)=> s + (p.principalPaid||0), 0);
-  const totalInterestPaid = payments.reduce((s,p)=> s + (p.interestPaid||0), 0);
-  const outstandingPrincipal = Math.max(0, loan.principal - totalPrincipalPaid);
+  const events = loanEvents(loan, asOf, extraPayments);
+  const totalPrincipalPaid = events.reduce((s,e)=> s + e.principal, 0);
+  const totalInterestPaid = events.reduce((s,e)=> s + e.interest, 0);
+  const P = loan.principal;
+  const r = loan.rate / 100;
+  const start = loan.startDate;
 
+  let outstandingPrincipal = Math.max(0, P - totalPrincipalPaid);
+  let outstandingInterest = null;
   let accruedInterest = 0;
+  let capitalizedInterest = 0;
   let scheduleNote = '';
 
   if(loan.interestType === 'monthly_simple'){
-    const k = periodsElapsed(loan.startDate, asOf);
-    const principalEvents = payments.filter(p => p.principalPaid > 0).map(p => ({date: p.date, amount: p.principalPaid})).sort((a,b)=> a.date<b.date?-1:1);
+    // Mỗi kỳ tính nguyên 1 tháng lãi trên gốc còn lại vào ngày bắt đầu kỳ.
+    // Gốc trả đúng ngày bắt đầu kỳ (ngày đến hạn) được trừ trước khi tính lãi kỳ đó.
+    const k = periodsElapsed(start, asOf);
     for(let i=1; i<=k; i++){
-      const periodStart = addMonths(loan.startDate, i-1);
-      const paidBeforePeriod = principalEvents.filter(ev => ev.date < periodStart).reduce((s,e)=> s+e.amount, 0);
-      const balance = Math.max(0, loan.principal - paidBeforePeriod);
-      accruedInterest += balance * (loan.rate/100);
+      const ps = addMonths(start, i-1);
+      const bal = Math.max(0, P - sumPrincipalUntil(events, ps));
+      if(bal <= 0) break;
+      accruedInterest += bal * r;
     }
-    scheduleNote = `Lãi đơn ${loan.rate}%/tháng: mỗi kỳ tính nguyên 1 tháng lãi ngay khi kỳ bắt đầu (kỳ tính theo ngày vay hàng tháng), không chia nhỏ theo ngày.`;
+    scheduleNote = `Lãi đơn ${loan.rate}%/tháng: mỗi kỳ tính nguyên 1 tháng lãi ngay khi kỳ bắt đầu (kỳ tính theo ngày vay hàng tháng), không chia nhỏ theo ngày. Trả gốc đúng ngày đến hạn thì kỳ mới không tính lãi trên phần gốc đã trả.`;
   }
   else if(loan.interestType === 'daily_simple'){
-    const principalEvents = payments.filter(p => p.principalPaid > 0).map(p => ({date: p.date, amount: p.principalPaid}));
-    let balance = loan.principal;
-    let cursor = loan.startDate;
-    for(const ev of principalEvents){
-      if(ev.date > asOf) break;
-      accruedInterest += balance * (loan.rate/100) * daysBetween(cursor, ev.date);
-      balance -= ev.amount;
-      cursor = ev.date;
+    let bal = P;
+    let cursor = start;
+    for(const e of events){
+      if(e.principal <= 0) continue;
+      accruedInterest += Math.max(0, bal) * r * daysBetween(cursor, e.date);
+      bal -= e.principal;
+      cursor = e.date;
     }
-    const finalSpan = daysBetween(cursor, asOf);
-    if(finalSpan > 0) accruedInterest += balance * (loan.rate/100) * finalSpan;
-    scheduleNote = `Lãi đơn ${loan.rate}%/ngày, tính theo số ngày thực tế.`;
-  }
-  else if(loan.interestType === 'compound'){
-    const unit = loan.compoundUnit || 'month';
-    const n = fullPeriodsCompleted(loan.startDate, asOf, unit);
-    const amount = loan.principal * Math.pow(1 + loan.rate/100, n);
-    accruedInterest = amount - loan.principal;
-    scheduleNote = unit === 'day'
-      ? `Lãi kép ${loan.rate}%/ngày, kép theo số ngày tròn đã qua.`
-      : `Lãi kép ${loan.rate}%/tháng, kép theo số kỳ tháng tròn đã qua (tính theo mốc ngày vay).`;
-  }
-  else if(loan.interestType === 'compound_unpaid'){
-    const k = periodsElapsed(loan.startDate, asOf);
-    let principal = loan.principal;
-    let totalAccrued = 0;
-    let interestPaidPool = totalInterestPaid;
-    for(let i=1; i<=k; i++){
-      const periodStart = addMonths(loan.startDate, i-1);
-      const periodEnd = addMonths(loan.startDate, i);
-      const interestThisPeriod = principal * (loan.rate/100);
-      totalAccrued += interestThisPeriod;
-      const periodPrincipalPaid = payments
-        .filter(p => p.date >= periodStart && p.date < periodEnd && p.principalPaid > 0)
-        .reduce((s,p)=> s + p.principalPaid, 0);
-      let unpaidThisPeriod = interestThisPeriod;
-      if(interestPaidPool > 0){
-        const used = Math.min(interestPaidPool, unpaidThisPeriod);
-        unpaidThisPeriod -= used;
-        interestPaidPool -= used;
-      }
-      if(periodEnd <= asOf){
-        principal = Math.max(0, principal - periodPrincipalPaid + unpaidThisPeriod);
-      } else {
-        principal = Math.max(0, principal - periodPrincipalPaid);
-      }
-    }
-    accruedInterest = totalAccrued;
-    scheduleNote = `Lãi gộp ${loan.rate}%/tháng: mỗi kỳ tính nguyên 1 tháng lãi; nếu hết kỳ chưa thu đủ, phần thiếu nhập vào gốc cho kỳ kế tiếp.`;
+    if(asOf > cursor) accruedInterest += Math.max(0, bal) * r * daysBetween(cursor, asOf);
+    scheduleNote = `Lãi đơn ${loan.rate}%/ngày, tính theo số ngày thực tế trên gốc còn lại.`;
   }
   else if(loan.interestType === 'installment'){
+    // Lãi mỗi kỳ = nguyên 1 tháng lãi trên dư nợ gốc thực tế còn lại khi kỳ bắt đầu.
+    // Trả hết gốc giữa kỳ thì kỳ đó chỉ tính lãi đến ngày trả.
     const term = loan.term || 1;
-    const monthlyPrincipal = loan.principal / term;
-    const k = Math.min(term, periodsElapsed(loan.startDate, asOf));
-    let balance = loan.principal;
-    let totalAccrued = 0;
+    const k = periodsElapsed(start, asOf);
     for(let i=1; i<=k; i++){
-      totalAccrued += balance * (loan.rate/100);
-      const periodEnd = addMonths(loan.startDate, i);
-      if(periodEnd <= asOf) balance = Math.max(0, balance - monthlyPrincipal);
+      const ps = addMonths(start, i-1);
+      const pe = addMonths(start, i);
+      const bal = Math.max(0, P - sumPrincipalUntil(events, ps));
+      if(bal <= 0) break;
+      const payoff = payoffDateWithin(events, P, ps, pe);
+      if(payoff){
+        accruedInterest += bal * r * daysBetween(ps, payoff) / daysBetween(ps, pe);
+        break;
+      }
+      accruedInterest += bal * r;
     }
-    accruedInterest = totalAccrued;
-    scheduleNote = `Trả góp ${term} kỳ, mỗi kỳ trả gốc cố định ${fmtMoney(monthlyPrincipal)} + nguyên 1 tháng lãi trên dư nợ còn lại tại thời điểm kỳ đó bắt đầu.`;
+    scheduleNote = `Trả góp ${term} kỳ, mỗi kỳ trả gốc ${fmtMoney(P/term)} + nguyên 1 tháng lãi trên dư nợ gốc thực tế còn lại khi kỳ bắt đầu. Trả hết gốc trước hạn thì kỳ đó chỉ tính lãi đến ngày trả. Hết ${term} kỳ mà vẫn còn gốc thì tiếp tục tính lãi trên gốc còn lại.`;
+  }
+  else if(loan.interestType === 'compound_unpaid'){
+    // Lãi gộp: mỗi kỳ tính nguyên 1 tháng lãi trên gốc tính lãi. Lãi trả đến hết ngày đến hạn (ngày cuối kỳ)
+    // được tính là trả đúng hạn; qua ngày đó mà còn thiếu thì phần thiếu nhập vào gốc cho kỳ sau.
+    const k = periodsElapsed(start, asOf);
+    let base = P, pending = 0, pApplied = 0, iApplied = 0;
+    for(let i=1; i<=k; i++){
+      const ps = addMonths(start, i-1);
+      const pe = addMonths(start, i);
+      const paidP = sumPrincipalUntil(events, ps);
+      base = Math.max(0, base - (paidP - pApplied));
+      pApplied = paidP;
+      if(base <= 0) break;
+      const it = base * r;
+      accruedInterest += it;
+      pending += it;
+      if(pe < asOf){
+        const paidI = sumInterestUntil(events, pe);
+        pending -= (paidI - iApplied);
+        iApplied = paidI;
+        if(pending > 0){
+          base += pending;
+          capitalizedInterest += pending;
+          pending = 0;
+        }
+      }
+    }
+    base = Math.max(0, base - (totalPrincipalPaid - pApplied));
+    pending -= (totalInterestPaid - iApplied);
+    outstandingPrincipal = base;
+    outstandingInterest = Math.max(0, pending);
+    scheduleNote = `Lãi gộp ${loan.rate}%/tháng: mỗi kỳ tính nguyên 1 tháng lãi; qua ngày đến hạn mà chưa thu đủ lãi kỳ đó thì phần thiếu nhập vào gốc cho kỳ kế tiếp.`
+      + (capitalizedInterest > 0 ? ` Đến nay đã có ${fmtMoney(capitalizedInterest)} tiền lãi nhập vào gốc (đã nằm trong "Gốc còn lại" — khi thu phần này hãy ghi vào ô Tiền gốc trả).` : '');
+  }
+  else if(loan.interestType === 'compound'){
+    // Lãi kép: dư nợ (gốc + lãi chưa trả) được kép sau mỗi kỳ tròn. Thanh toán trừ vào dư nợ
+    // từ kỳ kế tiếp. Trả hết gốc giữa kỳ thì kỳ đó chỉ tính lãi đến ngày trả và ngừng kép.
+    const unit = loan.compoundUnit || 'month';
+    const step = j => unit === 'day' ? addDays(start, j) : addMonths(start, j);
+    const n = fullPeriodsCompleted(start, asOf, unit);
+    let pOut = P, iOut = 0, pApplied = 0, iApplied = 0;
+    for(let j=1; j<=n+1; j++){
+      const ps = step(j-1);
+      const pe = step(j);
+      if(ps > asOf) break;
+      const paidP = sumPrincipalUntil(events, ps);
+      const paidI = sumInterestUntil(events, ps);
+      pOut -= paidP - pApplied; iOut -= paidI - iApplied;
+      pApplied = paidP; iApplied = paidI;
+      if(pOut < 1) break;
+      const bal = Math.max(0, pOut + iOut);
+      const payoff = payoffDateWithin(events, P, ps, pe);
+      if(payoff){
+        const it = bal * r * daysBetween(ps, payoff) / daysBetween(ps, pe);
+        iOut += it; accruedInterest += it;
+        break;
+      }
+      if(j > n) break; // kỳ đang chạy, chưa tròn kỳ thì chưa kép
+      const it = bal * r;
+      iOut += it; accruedInterest += it;
+    }
+    pOut -= totalPrincipalPaid - pApplied;
+    iOut -= totalInterestPaid - iApplied;
+    outstandingPrincipal = Math.max(0, pOut);
+    outstandingInterest = Math.max(0, iOut);
+    scheduleNote = (unit === 'day'
+      ? `Lãi kép ${loan.rate}%/ngày, kép theo số ngày tròn đã qua.`
+      : `Lãi kép ${loan.rate}%/tháng, kép theo số kỳ tháng tròn đã qua (tính theo mốc ngày vay).`)
+      + ' Tiền đã trả (gốc và lãi) được trừ vào dư nợ tính lãi từ kỳ kế tiếp; trả hết gốc giữa kỳ thì kỳ đó chỉ tính lãi đến ngày trả.';
   }
 
-  const outstandingInterest = Math.max(0, accruedInterest - totalInterestPaid);
-  const isClosed = outstandingPrincipal <= 0 && outstandingInterest < 1 && (loan.status === 'closed' || totalPrincipalPaid >= loan.principal);
+  if(outstandingInterest === null) outstandingInterest = Math.max(0, accruedInterest - totalInterestPaid);
+  const paidOff = outstandingPrincipal < 1 && outstandingInterest < 1;
+  const isClosed = loan.status === 'closed' || paidOff;
 
   return {
     outstandingPrincipal,
     outstandingInterest,
     accruedInterest,
+    capitalizedInterest,
     totalInterestPaid,
     totalPrincipalPaid,
     scheduleNote,
+    paidOff,
     isClosed
   };
 }
 
-function loanOverdueStatus(loan, state){
-  if(state.isClosed) return {label:'Đã thanh lý', cls:'muted'};
+// Số tiền cần thu nếu người vay tất toán (trả hết gốc) hôm nay.
+function payoffQuote(loan){
+  const asOf = todayStr();
+  if(asOf < loan.startDate) return null;
+  const st = computeLoanState(loan, asOf);
+  if(st.paidOff) return null;
+  const q = computeLoanState(loan, asOf, [{ date: asOf, principalPaid: st.outstandingPrincipal, interestPaid: 0 }]);
+  return { principal: st.outstandingPrincipal, interest: q.outstandingInterest, total: st.outstandingPrincipal + q.outstandingInterest };
+}
+
+function loanStatusBadge(loan, state){
+  if(state.paidOff) return {label:'Đã trả hết', cls:'muted'};
+  if(loan.status === 'closed') return {label:'Đã thanh lý', cls:'muted'};
   if(state.outstandingInterest > 1000) return {label:'Còn lãi chưa trả', cls:'warn'};
-  if(state.outstandingPrincipal > 0) return {label:'Đang vay', cls:'ok'};
   return {label:'Đang vay', cls:'ok'};
 }
 
 /* ===================== NAVIGATION ===================== */
+let currentLoanId = null;
+let loanFilterBorrowerId = '';
+
 document.querySelectorAll('.tab-btn').forEach(btn=>{
   btn.addEventListener('click', ()=> showTab(btn.dataset.tab));
 });
@@ -686,12 +854,43 @@ function showTab(tab){
   if(tab==='borrowers') renderBorrowers();
   if(tab==='loans') renderLoans();
 }
+// Vẽ lại màn hình đang xem sau khi dữ liệu thay đổi.
+function refreshCurrentView(){
+  const v = document.querySelector('.view.active');
+  const tab = v ? v.id.replace('view-','') : 'dashboard';
+  if(tab === 'loan-detail'){
+    if(currentLoanId && DB.loans.some(l=> l.id===currentLoanId)) viewLoanDetail(currentLoanId);
+    else showTab('loans');
+  } else {
+    showTab(tab);
+  }
+}
 
 /* ===================== MODALS ===================== */
 function closeModal(id){ document.getElementById(id).classList.remove('active'); }
 function openModal(id){ document.getElementById(id).classList.add('active'); }
 
 /* ===================== BORROWERS ===================== */
+function normalizeText(s){
+  return String(s||'').normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/đ/g,'d').replace(/Đ/g,'D').toLowerCase().trim();
+}
+function sortedBorrowers(){
+  return DB.borrowers.slice().sort((a,b)=> a.name.localeCompare(b.name, 'vi'));
+}
+function borrowerSummary(borrowerId){
+  const rows = DB.loans.filter(l=> l.borrowerId===borrowerId).map(l=>({ loan:l, state: computeLoanState(l) }));
+  const active = rows.filter(r=> !r.state.isClosed);
+  const sum = (list, f)=> list.reduce((s,r)=> s + f(r), 0);
+  return {
+    totalCount: rows.length,
+    activeCount: active.length,
+    totalLent: sum(rows, r=> r.loan.principal),
+    outstandingPrincipal: sum(active, r=> r.state.outstandingPrincipal),
+    outstandingInterest: sum(active, r=> r.state.outstandingInterest),
+    interestCollected: sum(rows, r=> r.state.totalInterestPaid),
+    principalCollected: sum(rows, r=> r.state.totalPrincipalPaid)
+  };
+}
 function openBorrowerModal(id){
   document.getElementById('borrowerModalTitle').textContent = id ? 'Sửa người vay' : 'Thêm người vay';
   document.getElementById('borrowerId').value = id || '';
@@ -724,41 +923,57 @@ function saveBorrower(){
   }
   saveDB();
   closeModal('borrowerModal');
-  renderBorrowers();
-  renderDashboard();
+  refreshCurrentView();
 }
 function deleteBorrower(id){
   const hasLoans = DB.loans.some(l=>l.borrowerId===id);
   if(hasLoans){ alert('Không thể xóa: người vay này đang có khoản vay. Hãy xóa các khoản vay trước.'); return; }
   showConfirm('Xóa người vay', 'Bạn chắc chắn muốn xóa người vay này?', ()=>{
     DB.borrowers = DB.borrowers.filter(x=>x.id!==id);
+    if(loanFilterBorrowerId === id) loanFilterBorrowerId = '';
     saveDB();
-    renderBorrowers();
     closeModal('confirmModal');
+    refreshCurrentView();
   });
+}
+function showBorrowerLoans(id){
+  loanFilterBorrowerId = id;
+  document.getElementById('loanFilterStatus').value = 'all';
+  showTab('loans');
+  window.scrollTo(0, 0);
 }
 function renderBorrowers(){
   const tbody = document.getElementById('borrowerTableBody');
   const empty = document.getElementById('borrowerEmpty');
+  const q = normalizeText(document.getElementById('borrowerSearch').value);
   tbody.innerHTML = '';
-  if(DB.borrowers.length===0){ empty.style.display='block'; return; }
+  if(DB.borrowers.length===0){
+    empty.textContent = 'Chưa có người vay nào. Bấm "+ Thêm người vay" để bắt đầu.';
+    empty.style.display='block';
+    return;
+  }
+  const list = sortedBorrowers().filter(b=> !q || normalizeText(b.name).includes(q) || normalizeText(b.phone).includes(q));
+  if(list.length===0){
+    empty.textContent = 'Không tìm thấy người vay phù hợp.';
+    empty.style.display='block';
+    return;
+  }
   empty.style.display='none';
-  DB.borrowers.forEach(b=>{
-    const loans = DB.loans.filter(l=>l.borrowerId===b.id);
-    const totalDebt = loans.reduce((s,l)=>{
-      const st = computeLoanState(l);
-      return s + st.outstandingPrincipal + st.outstandingInterest;
-    },0);
+  list.forEach(b=>{
+    const s = borrowerSummary(b.id);
     const tr = document.createElement('tr');
+    tr.style.cursor = 'pointer';
     tr.innerHTML = `
       <td><strong>${escapeHtml(b.name)}</strong>${b.address ? `<br><span style="color:var(--muted);font-size:12px;">${escapeHtml(b.address)}</span>`:''}</td>
       <td>${escapeHtml(b.phone||'-')}</td>
-      <td>${loans.length}</td>
-      <td>${fmtMoney(totalDebt)}</td>
-      <td>
-        <button class="btn secondary small" onclick="openBorrowerModal('${b.id}')">Sửa</button>
-        <button class="btn danger small" onclick="deleteBorrower('${b.id}')">Xóa</button>
+      <td>${s.activeCount} / ${s.totalCount}</td>
+      <td>${fmtMoney(s.outstandingPrincipal + s.outstandingInterest)}</td>
+      <td style="white-space:nowrap;">
+        <button class="btn small" onclick="event.stopPropagation();showBorrowerLoans('${b.id}')">Khoản vay</button>
+        <button class="btn secondary small" onclick="event.stopPropagation();openBorrowerModal('${b.id}')">Sửa</button>
+        <button class="btn danger small" onclick="event.stopPropagation();deleteBorrower('${b.id}')">Xóa</button>
       </td>`;
+    tr.addEventListener('click', ()=> showBorrowerLoans(b.id));
     tbody.appendChild(tr);
   });
 }
@@ -766,7 +981,7 @@ function renderBorrowers(){
 /* ===================== LOANS ===================== */
 function refreshBorrowerSelect(){
   const sel = document.getElementById('loanBorrowerId');
-  sel.innerHTML = DB.borrowers.map(b=>`<option value="${b.id}">${escapeHtml(b.name)}</option>`).join('') || '<option value="">(Chưa có người vay)</option>';
+  sel.innerHTML = sortedBorrowers().map(b=>`<option value="${b.id}">${escapeHtml(b.name)}</option>`).join('') || '<option value="">(Chưa có người vay)</option>';
 }
 function onInterestTypeChange(){
   const type = document.getElementById('loanInterestType').value;
@@ -776,10 +991,10 @@ function onInterestTypeChange(){
   const compoundUnit = document.getElementById('loanCompoundUnit').value;
   const help = document.getElementById('loanTypeHelp');
   const helps = {
-    monthly_simple: 'Lãi đơn theo tháng: mỗi kỳ tính nguyên 1 tháng lãi trên gốc còn lại, không chia nhỏ theo ngày, không cộng dồn vào gốc.',
+    monthly_simple: 'Lãi đơn theo tháng: mỗi kỳ tính nguyên 1 tháng lãi trên gốc còn lại, không chia nhỏ theo ngày, không cộng dồn vào gốc. Trả gốc đúng ngày đến hạn thì kỳ mới không tính lãi phần đã trả.',
     daily_simple: 'Lãi đơn theo ngày: lãi suất %/ngày tính trên số gốc còn lại theo số ngày vay thực tế.',
-    installment: 'Lãi trả góp: chia gốc thành các kỳ bằng nhau, lãi tính trên dư nợ còn lại mỗi kỳ.',
-    compound_unpaid: 'Lãi gộp: nếu hết kỳ chưa trả đủ lãi tháng đó, phần còn thiếu sẽ tự cộng vào gốc cho kỳ sau.',
+    installment: 'Lãi trả góp: chia gốc thành các kỳ bằng nhau, lãi tính trên dư nợ còn lại mỗi kỳ. Trả hết gốc trước hạn thì chỉ tính lãi đến ngày trả.',
+    compound_unpaid: 'Lãi gộp: nếu qua ngày đến hạn mà chưa trả đủ lãi tháng đó, phần còn thiếu sẽ tự cộng vào gốc cho kỳ sau.',
     compound: compoundUnit === 'day'
       ? 'Lãi kép theo ngày: lãi suất %/ngày, kép vào gốc mỗi ngày tròn theo công thức P×(1+r)^n.'
       : 'Lãi kép theo tháng: lãi suất %/tháng, kép vào gốc mỗi kỳ tháng tròn theo công thức P×(1+r)^n.'
@@ -791,7 +1006,7 @@ function onInterestTypeChange(){
   else { rateLabel.textContent = 'Lãi suất (%/tháng) *'; }
   termField.style.display = (type==='installment') ? 'block' : 'none';
 }
-function openLoanModal(id){
+function openLoanModal(id, presetBorrowerId){
   refreshBorrowerSelect();
   document.getElementById('loanModalTitle').textContent = id ? 'Sửa khoản vay' : 'Tạo khoản vay mới';
   document.getElementById('loanId').value = id || '';
@@ -807,6 +1022,8 @@ function openLoanModal(id){
     document.getElementById('loanTermEndDate').value = l.termEndDate || '';
     document.getElementById('loanNotes').value = l.notes || '';
   } else {
+    const preset = presetBorrowerId || loanFilterBorrowerId;
+    if(preset && DB.borrowers.some(b=> b.id===preset)) document.getElementById('loanBorrowerId').value = preset;
     document.getElementById('loanPrincipal').value = '';
     document.getElementById('loanStartDate').value = todayStr();
     document.getElementById('loanInterestType').value = 'monthly_simple';
@@ -838,6 +1055,10 @@ function saveLoan(){
   if(termEndDate && termEndDate <= startDate){ alert('Ngày đến hạn phải sau ngày vay.'); return; }
 
   const id = document.getElementById('loanId').value;
+  if(id){
+    const early = DB.payments.find(p=> p.loanId===id && p.date < startDate);
+    if(early){ alert(`Khoản vay này đã có thanh toán ngày ${fmtDate(early.date)}, trước ngày vay mới. Hãy sửa hoặc xóa thanh toán đó trước.`); return; }
+  }
   const data = { borrowerId, principal, startDate, interestType, compoundUnit, rate, term, termEndDate, notes };
   if(id){
     const l = DB.loans.find(x=>x.id===id);
@@ -847,15 +1068,13 @@ function saveLoan(){
   }
   saveDB();
   closeModal('loanModal');
-  renderLoans();
-  renderDashboard();
+  refreshCurrentView();
 }
 function deleteLoan(id){
   showConfirm('Xóa khoản vay', 'Bạn chắc chắn muốn xóa khoản vay này? Toàn bộ lịch sử thanh toán liên quan cũng sẽ bị xóa.', ()=>{
     DB.loans = DB.loans.filter(x=>x.id!==id);
     DB.payments = DB.payments.filter(p=>p.loanId!==id);
     saveDB();
-    renderLoans();
     closeModal('confirmModal');
     showTab('loans');
   });
@@ -865,14 +1084,12 @@ function closeLoan(id){
   l.status = 'closed';
   saveDB();
   viewLoanDetail(id);
-  renderDashboard();
 }
 function reopenLoan(id){
   const l = DB.loans.find(x=>x.id===id);
   l.status = 'active';
   saveDB();
   viewLoanDetail(id);
-  renderDashboard();
 }
 
 const interestTypeLabels = {
@@ -883,16 +1100,68 @@ const interestTypeLabels = {
   compound: 'Lãi kép'
 };
 
+function setLoanFilterBorrower(id){
+  loanFilterBorrowerId = id;
+  renderLoans();
+}
+function refreshLoanFilterOptions(){
+  if(loanFilterBorrowerId && !DB.borrowers.some(b=> b.id===loanFilterBorrowerId)) loanFilterBorrowerId = '';
+  const sel = document.getElementById('loanFilterBorrower');
+  sel.innerHTML = '<option value="">👤 Tất cả người vay</option>' + sortedBorrowers().map(b=>
+    `<option value="${b.id}">${escapeHtml(b.name)}${b.phone ? ' – '+escapeHtml(b.phone) : ''}</option>`).join('');
+  sel.value = loanFilterBorrowerId;
+}
+function renderBorrowerOverview(){
+  const box = document.getElementById('borrowerOverview');
+  const b = loanFilterBorrowerId ? DB.borrowers.find(x=> x.id===loanFilterBorrowerId) : null;
+  if(!b){ box.innerHTML = ''; return; }
+  const s = borrowerSummary(b.id);
+  const totalDue = s.outstandingPrincipal + s.outstandingInterest;
+  const contact = [b.phone, b.address].filter(Boolean).map(escapeHtml).join(' · ');
+  box.innerHTML = `
+    <div class="panel">
+      <div class="row">
+        <div>
+          <h2 style="margin:0;">👤 ${escapeHtml(b.name)}</h2>
+          ${contact ? `<div style="color:var(--muted);font-size:13px;margin-top:4px;">${contact}</div>` : ''}
+        </div>
+        <div class="btn-group">
+          <button class="btn secondary small" onclick="openBorrowerModal('${b.id}')">Sửa thông tin</button>
+          <button class="btn small" onclick="openLoanModal(null,'${b.id}')">+ Khoản vay cho người này</button>
+        </div>
+      </div>
+      <div class="cards" style="margin-bottom:0;">
+        <div class="card"><div class="label">Khoản vay đang hoạt động</div><div class="value">${s.activeCount} / ${s.totalCount}</div></div>
+        <div class="card"><div class="label">Tổng tiền đã cho vay</div><div class="value">${fmtMoney(s.totalLent)}</div></div>
+        <div class="card"><div class="label">Gốc còn lại</div><div class="value">${fmtMoney(s.outstandingPrincipal)}</div></div>
+        <div class="card"><div class="label">Lãi chưa trả</div><div class="value" style="color:${s.outstandingInterest>0?'var(--danger)':'var(--success)'}">${fmtMoney(s.outstandingInterest)}</div></div>
+        <div class="card"><div class="label">Tổng còn phải thu</div><div class="value">${fmtMoney(totalDue)}</div></div>
+        <div class="card"><div class="label">Đã thu</div><div class="value" style="color:var(--success)">${fmtMoney(s.interestCollected + s.principalCollected)}</div><div class="sub">Lãi ${fmtMoney(s.interestCollected)} · Gốc ${fmtMoney(s.principalCollected)}</div></div>
+      </div>
+      ${b.notes ? `<p style="color:var(--muted);font-size:13px;margin-bottom:0;">📝 ${escapeHtml(b.notes)}</p>` : ''}
+    </div>`;
+}
 function renderLoans(){
+  refreshLoanFilterOptions();
+  renderBorrowerOverview();
+  const statusFilter = document.getElementById('loanFilterStatus').value;
   const tbody = document.getElementById('loanTableBody');
   const empty = document.getElementById('loanEmpty');
   tbody.innerHTML = '';
-  if(DB.loans.length===0){ empty.style.display='block'; return; }
+  const rows = DB.loans
+    .filter(l=> !loanFilterBorrowerId || l.borrowerId===loanFilterBorrowerId)
+    .map(l=>({ loan:l, state: computeLoanState(l) }))
+    .filter(r=> statusFilter==='all' || (statusFilter==='active' ? !r.state.isClosed : r.state.isClosed))
+    .sort((a,b)=> a.loan.startDate < b.loan.startDate ? 1 : a.loan.startDate > b.loan.startDate ? -1 : 0);
+  if(rows.length===0){
+    empty.textContent = DB.loans.length===0 ? 'Chưa có khoản vay nào.' : 'Không có khoản vay nào khớp bộ lọc.';
+    empty.style.display='block';
+    return;
+  }
   empty.style.display='none';
-  DB.loans.slice().sort((a,b)=> b.startDate < a.startDate ? -1:1).forEach(l=>{
+  rows.forEach(({loan:l, state})=>{
     const borrower = DB.borrowers.find(b=>b.id===l.borrowerId);
-    const state = computeLoanState(l);
-    const status = state.isClosed ? {label:'Đã thanh lý', cls:'muted'} : (state.outstandingInterest>1000 ? {label:'Còn lãi chưa trả', cls:'warn'} : {label:'Đang vay', cls:'ok'});
+    const status = loanStatusBadge(l, state);
     const tr = document.createElement('tr');
     tr.style.cursor='pointer';
     tr.innerHTML = `
@@ -900,6 +1169,8 @@ function renderLoans(){
       <td>${fmtMoney(l.principal)}</td>
       <td>${interestTypeLabels[l.interestType]} (${l.rate}%)</td>
       <td>${fmtDate(l.startDate)}</td>
+      <td>${state.isClosed ? '-' : fmtMoney(state.outstandingPrincipal)}</td>
+      <td>${state.isClosed ? '-' : fmtMoney(state.outstandingInterest)}</td>
       <td><span class="badge ${status.cls}">${status.label}</span></td>
       <td><button class="btn secondary small" onclick="event.stopPropagation();viewLoanDetail('${l.id}')">Xem</button></td>`;
     tr.addEventListener('click', ()=> viewLoanDetail(l.id));
@@ -943,29 +1214,38 @@ function renderCompoundScheduleHtml(loan){
 function viewLoanDetail(id){
   const l = DB.loans.find(x=>x.id===id);
   if(!l) return;
+  currentLoanId = id;
   const borrower = DB.borrowers.find(b=>b.id===l.borrowerId);
   const state = computeLoanState(l);
+  const status = loanStatusBadge(l, state);
+  const quote = l.status === 'closed' ? null : payoffQuote(l);
   const payments = getLoanPayments(id);
+
+  let statusButton = '';
+  if(l.status === 'closed') statusButton = `<button class="btn secondary small" onclick="reopenLoan('${l.id}')">Mở lại</button>`;
+  else if(!state.paidOff) statusButton = `<button class="btn secondary small" onclick="closeLoan('${l.id}')">Đánh dấu đã thanh lý</button>`;
 
   const html = `
     <div class="panel">
       <div class="row">
-        <h2 style="margin:0;">${escapeHtml(borrower ? borrower.name : '(đã xóa)')} — ${fmtMoney(l.principal)}</h2>
-        <div>
+        <h2 style="margin:0;">
+          ${borrower ? `<span class="link" onclick="showBorrowerLoans('${borrower.id}')">${escapeHtml(borrower.name)}</span>` : '(đã xóa)'} — ${fmtMoney(l.principal)}
+          <span class="badge ${status.cls}" style="vertical-align:middle;">${status.label}</span>
+        </h2>
+        <div class="btn-group">
           <button class="btn secondary small" onclick="openLoanModal('${l.id}')">Sửa khoản vay</button>
-          ${state.isClosed
-            ? `<button class="btn secondary small" onclick="reopenLoan('${l.id}')">Mở lại</button>`
-            : `<button class="btn secondary small" onclick="closeLoan('${l.id}')">Đánh dấu đã thanh lý</button>`}
+          ${statusButton}
           <button class="btn danger small" onclick="deleteLoan('${l.id}')">Xóa</button>
         </div>
       </div>
       <div class="cards">
         <div class="card"><div class="label">Gốc còn lại</div><div class="value">${fmtMoney(state.outstandingPrincipal)}</div></div>
         <div class="card"><div class="label">Lãi chưa trả</div><div class="value" style="color:${state.outstandingInterest>0?'var(--danger)':'var(--success)'}">${fmtMoney(state.outstandingInterest)}</div></div>
+        ${quote ? `<div class="card"><div class="label">Tất toán hôm nay</div><div class="value">${fmtMoney(quote.total)}</div><div class="sub">Gốc ${fmtMoney(quote.principal)} + lãi ${fmtMoney(quote.interest)}</div></div>` : ''}
         <div class="card"><div class="label">Tổng lãi đã trả</div><div class="value">${fmtMoney(state.totalInterestPaid)}</div></div>
         <div class="card"><div class="label">Ngày vay</div><div class="value" style="font-size:16px;">${fmtDate(l.startDate)}</div></div>
       </div>
-      <div class="helptext">${state.scheduleNote}${l.termEndDate ? ` Kỳ hạn đến ngày ${fmtDate(l.termEndDate)}.` : ''}</div>
+      <div class="helptext">${state.scheduleNote}${l.termEndDate ? ` Kỳ hạn đến ngày ${fmtDate(l.termEndDate)}.` : ''}${l.status === 'closed' && !state.paidOff ? ' Khoản vay đã được đánh dấu thanh lý nên không còn tính vào tổng dư nợ.' : ''}</div>
       ${l.notes ? `<p style="color:var(--muted);font-size:13px;">📝 ${escapeHtml(l.notes)}</p>` : ''}
     </div>
 
@@ -1000,26 +1280,46 @@ function viewLoanDetail(id){
 
 /* ===================== PAYMENTS ===================== */
 function openPaymentModal(loanId){
+  const loan = DB.loans.find(l=> l.id===loanId);
+  if(!loan) return;
   document.getElementById('paymentLoanId').value = loanId;
   document.getElementById('paymentDate').value = todayStr();
-  document.getElementById('paymentInterest').value = 0;
-  document.getElementById('paymentPrincipal').value = 0;
+  document.getElementById('paymentInterest').value = '';
+  document.getElementById('paymentPrincipal').value = '';
   document.getElementById('paymentNote').value = '';
+  const st = computeLoanState(loan);
+  const q = payoffQuote(loan);
+  let hint = `Hiện còn: gốc <strong>${fmtMoney(st.outstandingPrincipal)}</strong>, lãi chưa trả <strong>${fmtMoney(st.outstandingInterest)}</strong>.`;
+  if(q && Math.abs(q.interest - st.outstandingInterest) >= 1){
+    hint += `<br>Nếu trả hết gốc hôm nay: gốc ${fmtMoney(q.principal)} + lãi ${fmtMoney(q.interest)} = <strong>${fmtMoney(q.total)}</strong>.`;
+  }
+  if(st.paidOff) hint = 'Khoản vay này đã được trả hết.';
+  document.getElementById('paymentHint').innerHTML = hint;
   openModal('paymentModal');
 }
 function savePayment(){
   const loanId = document.getElementById('paymentLoanId').value;
+  const loan = DB.loans.find(l=> l.id===loanId);
+  if(!loan) return;
   const date = document.getElementById('paymentDate').value;
-  const interestPaid = parseFloat(document.getElementById('paymentInterest').value) || 0;
-  const principalPaid = parseFloat(document.getElementById('paymentPrincipal').value) || 0;
+  const interestPaid = parseFormattedNumber(document.getElementById('paymentInterest').value) || 0;
+  const principalPaid = parseFormattedNumber(document.getElementById('paymentPrincipal').value) || 0;
   const note = document.getElementById('paymentNote').value.trim();
   if(!date){ alert('Vui lòng chọn ngày thanh toán.'); return; }
+  if(date < loan.startDate){ alert(`Ngày thanh toán không được trước ngày vay (${fmtDate(loan.startDate)}).`); return; }
+  if(date > todayStr()){ alert('Ngày thanh toán không được sau hôm nay.'); return; }
   if(interestPaid<=0 && principalPaid<=0){ alert('Vui lòng nhập số tiền lãi hoặc gốc đã trả.'); return; }
+  if(principalPaid > 0){
+    const st = computeLoanState(loan);
+    if(principalPaid > st.outstandingPrincipal + 0.5){
+      alert(`Tiền gốc trả (${fmtMoney(principalPaid)}) lớn hơn gốc còn lại (${fmtMoney(st.outstandingPrincipal)}). Phần dư hãy ghi vào ô Tiền lãi trả.`);
+      return;
+    }
+  }
   DB.payments.push({ id: uid(), loanId, date, interestPaid, principalPaid, note });
   saveDB();
   closeModal('paymentModal');
   viewLoanDetail(loanId);
-  renderDashboard();
 }
 function deletePayment(paymentId, loanId){
   showConfirm('Xóa thanh toán', 'Xóa bản ghi thanh toán này?', ()=>{
@@ -1027,33 +1327,30 @@ function deletePayment(paymentId, loanId){
     saveDB();
     closeModal('confirmModal');
     viewLoanDetail(loanId);
-    renderDashboard();
   });
 }
 
 /* ===================== DASHBOARD ===================== */
 function renderDashboard(){
-  const activeLoans = DB.loans.filter(l=> l.status !== 'closed');
+  const states = DB.loans.map(l=>({loan:l, state: computeLoanState(l)})).filter(s=> !s.state.isClosed);
   let totalOutstandingPrincipal = 0, totalOutstandingInterest = 0, totalInterestCollected = 0;
-  const states = activeLoans.map(l=>({loan:l, state: computeLoanState(l)}));
   states.forEach(({state})=>{
     totalOutstandingPrincipal += state.outstandingPrincipal;
     totalOutstandingInterest += state.outstandingInterest;
   });
   DB.payments.forEach(p=> totalInterestCollected += (p.interestPaid||0));
 
-  const overdueCount = states.filter(s=> s.state.outstandingInterest > 1000).length;
+  const alertList = states.filter(s=> s.state.outstandingInterest > 1000)
+    .sort((a,b)=> b.state.outstandingInterest - a.state.outstandingInterest);
 
   document.getElementById('dashCards').innerHTML = `
     <div class="card"><div class="label">Tổng dư nợ gốc</div><div class="value">${fmtMoney(totalOutstandingPrincipal)}</div></div>
     <div class="card"><div class="label">Tổng lãi chưa thu</div><div class="value" style="color:${totalOutstandingInterest>0?'var(--danger)':'var(--success)'}">${fmtMoney(totalOutstandingInterest)}</div></div>
     <div class="card"><div class="label">Tổng lãi đã thu</div><div class="value" style="color:var(--success)">${fmtMoney(totalInterestCollected)}</div></div>
-    <div class="card"><div class="label">Khoản vay đang hoạt động</div><div class="value">${activeLoans.length}</div></div>
-    <div class="card"><div class="label">Khoản vay còn lãi chưa trả</div><div class="value" style="color:${overdueCount>0?'var(--danger)':'var(--success)'}">${overdueCount}</div></div>
+    <div class="card"><div class="label">Khoản vay đang hoạt động</div><div class="value">${states.length}</div></div>
+    <div class="card"><div class="label">Khoản vay còn lãi chưa trả</div><div class="value" style="color:${alertList.length>0?'var(--danger)':'var(--success)'}">${alertList.length}</div></div>
   `;
 
-  const alertList = states.filter(s=> s.state.outstandingInterest > 1000)
-    .sort((a,b)=> b.state.outstandingInterest - a.state.outstandingInterest);
   document.getElementById('dashAlerts').innerHTML = alertList.length===0
     ? '<div class="empty">Không có khoản vay nào còn lãi chưa thanh toán 🎉</div>'
     : `<div class="table-wrap"><table><thead><tr><th>Người vay</th><th>Gốc còn lại</th><th>Lãi chưa trả</th><th></th></tr></thead><tbody>
@@ -1068,7 +1365,7 @@ function renderDashboard(){
         }).join('')}
       </tbody></table></div>`;
 
-  document.getElementById('dashLoans').innerHTML = activeLoans.length===0
+  document.getElementById('dashLoans').innerHTML = states.length===0
     ? '<div class="empty">Chưa có khoản vay đang hoạt động.</div>'
     : `<div class="table-wrap"><table><thead><tr><th>Người vay</th><th>Gốc</th><th>Loại lãi</th><th>Gốc còn lại</th><th>Lãi chưa trả</th></tr></thead><tbody>
         ${states.map(({loan,state})=>{
@@ -1085,14 +1382,31 @@ function renderDashboard(){
 }
 
 /* ===================== CONFIRM HELPER ===================== */
-function showConfirm(title, text, onConfirm){
+// opts: okLabel (mặc định "Xóa"), danger (mặc định true), altLabel + onAlt cho nút lựa chọn thứ hai.
+function showConfirm(title, text, onConfirm, opts){
+  opts = opts || {};
   document.getElementById('confirmTitle').textContent = title;
   document.getElementById('confirmText').textContent = text;
-  const btn = document.getElementById('confirmBtn');
-  const newBtn = btn.cloneNode(true);
-  btn.parentNode.replaceChild(newBtn, btn);
-  newBtn.addEventListener('click', onConfirm);
+  const bind = (id, label, handler, cls)=>{
+    const old = document.getElementById(id);
+    const btn = old.cloneNode(false);
+    btn.textContent = label || '';
+    btn.className = cls;
+    btn.style.display = handler ? '' : 'none';
+    if(handler) btn.addEventListener('click', ()=> runSafely(handler));
+    old.parentNode.replaceChild(btn, old);
+  };
+  bind('confirmAltBtn', opts.altLabel, opts.onAlt, 'btn secondary');
+  bind('confirmBtn', opts.okLabel || 'Xóa', onConfirm, opts.danger === false ? 'btn' : 'btn danger');
   openModal('confirmModal');
+}
+async function runSafely(fn){
+  try{ await fn(); }
+  catch(err){
+    console.error(err);
+    closeModal('confirmModal');
+    alert('Có lỗi xảy ra: ' + (err && err.message ? err.message : err));
+  }
 }
 
 /* ===================== EXPORT / IMPORT ===================== */
@@ -1102,8 +1416,11 @@ function exportData(){
   const a = document.createElement('a');
   a.href = url;
   a.download = `quan-ly-cho-vay-backup-${todayStr()}.json`;
+  document.body.appendChild(a);
   a.click();
-  URL.revokeObjectURL(url);
+  a.remove();
+  // Không thu hồi link ngay — một số trình duyệt (nhất là iOS) chưa kịp tải file.
+  setTimeout(()=> URL.revokeObjectURL(url), 2000);
 }
 function importData(evt){
   const file = evt.target.files[0];
@@ -1112,13 +1429,13 @@ function importData(evt){
   reader.onload = (e)=>{
     try{
       const parsed = JSON.parse(e.target.result);
-      if(!parsed.borrowers || !parsed.loans || !parsed.payments) throw new Error('Sai định dạng');
+      if(!isValidData(parsed)) throw new Error('Sai định dạng');
       showConfirm('Nhập dữ liệu', 'Dữ liệu hiện tại sẽ bị thay thế bởi file đã chọn. Tiếp tục?', ()=>{
         DB = parsed;
         saveDB();
         closeModal('confirmModal');
         showTab('dashboard');
-      });
+      }, { okLabel: 'Nhập và thay thế' });
     }catch(err){
       alert('File không hợp lệ: ' + err.message);
     }

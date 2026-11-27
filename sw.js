@@ -2,7 +2,7 @@
 // HTML chính (index.html) luôn ưu tiên tải bản mới nhất từ mạng (network-first),
 // chỉ dùng bản cache khi không có mạng — để không bị kẹt ở bản cũ sau khi cập nhật.
 // Các file tĩnh khác (icon, manifest) dùng cache-first cho nhanh + đỡ tốn dữ liệu.
-const CACHE_NAME = 'cho-vay-cache-v4';
+const CACHE_NAME = 'cho-vay-cache-v5';
 const ASSETS = [
   './',
   './index.html',
@@ -41,10 +41,16 @@ self.addEventListener('fetch', (event) => {
     // Network-first cho trang HTML chính: luôn cố lấy bản mới nhất.
     event.respondWith(
       fetch(request, { cache: 'no-store' }).then((response) => {
-        const copy = response.clone();
-        caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+        // Chỉ lưu bản tải thành công — không để trang lỗi (404/500) đè lên bản offline tốt.
+        if (response.ok) {
+          const copy = response.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+        }
         return response;
-      }).catch(() => caches.match(request))
+      }).catch(() =>
+        caches.match(request, { ignoreSearch: true })
+          .then((cached) => cached || caches.match('./index.html'))
+      )
     );
     return;
   }
@@ -54,10 +60,12 @@ self.addEventListener('fetch', (event) => {
     caches.match(request).then((cached) => {
       if (cached) return cached;
       return fetch(request).then((response) => {
-        const copy = response.clone();
-        caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+        if (response.ok) {
+          const copy = response.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+        }
         return response;
-      }).catch(() => cached);
+      });
     })
   );
 });
